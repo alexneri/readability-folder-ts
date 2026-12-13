@@ -105,30 +105,104 @@ export function fleschKincaid(tokens: Tokens): number {
     return Math.max(0, Math.min(100, score));
 }
 
+const RATINGS: ReadonlyArray<readonly [number, string]> = [
+    [90, '5th-6th grade level - Very easy to read.'],
+    [80, '7th grade level - Fairly easy to read.'],
+    [70, '8th & 9th grade - Plain English.'],
+    [60, '10th-12th grade - Fairly difficult to read.'],
+    [50, 'College - Difficult to read.'],
+    [30, 'College grad - Very difficult to read.'],
+];
+const LOWEST_RATING = 'Professional - Extremely difficult to read.';
+const HEADER_RATINGS: ReadonlySet<string> = new Set([...RATINGS.map(([, r]) => r), LOWEST_RATING]);
+
 export function getRating(score: number): string {
-    if (score >= 90) return '5th-6th grade level - Very easy to read.';
-    if (score >= 80) return '7th grade level - Fairly easy to read.';
-    if (score >= 70) return '8th & 9th grade - Plain English.';
-    if (score >= 60) return '10th-12th grade - Fairly difficult to read.';
-    if (score >= 50) return 'College - Difficult to read.';
-    if (score >= 30) return 'College grad - Very difficult to read.';
-    return 'Professional - Extremely difficult to read.';
+    for (const [min, rating] of RATINGS) {
+        if (score >= min) return rating;
+    }
+    return LOWEST_RATING;
+}
+
+const COMMENT_LINE: Readonly<Record<FileFormat, RegExp>> = {
+    markdown: /^ {0,3}<!--\s*(.*?)\s*-->\s*$/,
+    asciidoc: /^ {0,3}\/\/(?!\/)\s*(.*?)\s*$/,
+};
+
+function commentText(line: string, format: FileFormat): string | null {
+    const m = COMMENT_LINE[format].exec(line);
+    return m ? m[1] : null;
+}
+
+function isHeaderText(text: string): boolean {
+    return text === HEADER_START
+        || text === HEADER_END
+        || /^Readability score: -?\d/.test(text)
+        || /^File length: \d/.test(text)
+        || HEADER_RATINGS.has(text);
+}
+
+function fencedLines(lines: string[], format: FileFormat): boolean[] {
+    const fenced: boolean[] = [];
+    let closes: ((line: string) => boolean) | null = null;
+    for (const line of lines) {
+        if (closes) {
+            fenced.push(true);
+            if (closes(line)) closes = null;
+            continue;
+        }
+        if (format === 'markdown') {
+            const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+            if (open) {
+                const [char, len] = [open[1][0], open[1].length];
+                closes = l => {
+                    const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(l);
+                    return m !== null && m[1][0] === char && m[1].length >= len;
+                };
+            }
+        } else if (/^```/.test(line)) {
+            closes = l => /^```\s*$/.test(l);
+        } else {
+            const open = /^(-{4,}|\.{4,}|\/{4,}|\+{4,})\s*$/.exec(line);
+            if (open) closes = l => l.trimEnd() === open[1];
+        }
+        fenced.push(closes !== null);
+    }
+    return fenced;
+}
+
+// A header with a missing start or end sentinel is only removed when it sits
+// at the top of the file and every line in it is one formatHeader writes.
+function stripLeadingPartialHeader(content: string, format: FileFormat): string {
+    let offset = 0;
+    let cut = 0;
+    let hasSentinel = false;
+    for (const line of content.split('\n')) {
+        const next = offset + line.length + 1;
+        if (line.trim() !== '') {
+            const text = commentText(line, format);
+            if (text === null || !isHeaderText(text)) break;
+            if (text === HEADER_START || text === HEADER_END) hasSentinel = true;
+            cut = next;
+        }
+        offset = next;
+    }
+    return hasSentinel ? content.slice(cut).replace(/^\n+/, '') : content;
 }
 
 export function stripExistingHeader(content: string, format: FileFormat): string {
-    const startPattern = format === 'markdown'
-        ? /<!--\s*readability-score:start\s*-->/
-        : /\/\/\s*readability-score:start/;
-    const endPattern = format === 'markdown'
-        ? /<!--\s*readability-score:end\s*-->\n?/
-        : /\/\/\s*readability-score:end\n?/;
-    const startMatch = startPattern.exec(content);
-    if (!startMatch) return content;
-    const afterStart = content.slice(startMatch.index);
-    const endMatch = endPattern.exec(afterStart);
-    if (!endMatch) return content;
-    const cutEnd = startMatch.index + endMatch.index + endMatch[0].length;
-    return (content.slice(0, startMatch.index) + content.slice(cutEnd)).replace(/^\n+/, '');
+    const lines = content.split('\n');
+    const fenced = fencedLines(lines, format);
+    const texts = lines.map((l, i) => fenced[i] ? null : commentText(l, format));
+    const offsets = [0];
+    for (const l of lines) offsets.push(offsets[offsets.length - 1] + l.length + 1);
+
+    let result = content;
+    const start = texts.indexOf(HEADER_START);
+    const end = start === -1 ? -1 : texts.indexOf(HEADER_END, start + 1);
+    if (end !== -1 && texts.slice(start + 1, end).every(t => t !== null)) {
+        result = (content.slice(0, offsets[start]) + content.slice(offsets[end + 1])).replace(/^\n+/, '');
+    }
+    return stripLeadingPartialHeader(result, format);
 }
 
 export function stripLegacyHeader(content: string): string {

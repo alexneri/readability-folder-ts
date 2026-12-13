@@ -113,6 +113,62 @@ test('re-running on the same folder does not stack headers', () => {
     }
 });
 
+function countSentinels(text) {
+    return {
+        start: (text.match(/^(<!--|\/\/)\s*readability-score:start/gm) || []).length,
+        end: (text.match(/^(<!--|\/\/)\s*readability-score:end/gm) || []).length,
+    };
+}
+
+test('partial headers are replaced in place on re-run, never stacked (#9)', () => {
+    const dir = mkTempDir();
+    try {
+        const files = {
+            'start-only.md': '<!-- readability-score:start -->\n<!-- Readability score: 12.00 -->\n\n# Title\n\nSome prose here.\n',
+            'end-only.md': '<!-- 8th & 9th grade - Plain English. -->\n<!--  readability-score:end  -->\n\n# Title\n\nSome prose here.\n',
+            'start-only.adoc': '// readability-score:start\n// Readability score: 12.00\n\n= Title\n\nSome prose here.\n',
+            'end-only.adoc': '//readability-score:end\n\n= Title\n\nSome prose here.\n',
+        };
+        for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+
+        assert.equal(run([dir]).status, 0);
+        assert.equal(run([dir]).status, 0);
+
+        for (const name of Object.keys(files)) {
+            const updated = fs.readFileSync(path.join(dir, name), 'utf-8');
+            assert.deepEqual(countSentinels(updated), { start: 1, end: 1 }, `${name} should have one header`);
+            assert.ok(!updated.includes('12.00'), `${name} should not keep the stale partial header`);
+            assert.ok(updated.endsWith('Title\n\nSome prose here.\n'), `${name} body should be preserved`);
+        }
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a sample header inside a code fence survives repeated runs (#8)', () => {
+    const dir = mkTempDir();
+    try {
+        const body =
+            '# Usage\n\nThe tool writes this header:\n\n' +
+            '```markdown\n' +
+            '<!-- readability-score:start -->\n' +
+            '<!-- Readability score: 70.00 -->\n' +
+            '<!-- readability-score:end -->\n' +
+            '```\n\nThat is all.\n';
+        const file = path.join(dir, 'readme.md');
+        fs.writeFileSync(file, body);
+
+        run([dir]);
+        run([dir]);
+        const updated = fs.readFileSync(file, 'utf-8');
+        assert.ok(updated.endsWith(body), 'fenced sample and prose should be preserved');
+        assert.deepEqual(countSentinels(updated), { start: 2, end: 2 }, 'one real header plus the fenced sample');
+        assert.match(updated, /^<!-- readability-score:start -->/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('exits 0 with a friendly message when no supported files are found', () => {
     const dir = mkTempDir();
     try {

@@ -121,6 +121,132 @@ test('stripExistingHeader is idempotent for asciidoc', () => {
     assert.equal(stripExistingHeader(wrapped, 'asciidoc'), body);
 });
 
+const MD_HEADER =
+    '<!-- readability-score:start -->\n' +
+    '<!-- Readability score: 70.00 -->\n' +
+    '<!-- 8th & 9th grade - Plain English. -->\n' +
+    '<!-- File length: 3, Sentence count: 1, Word count: 2 -->\n' +
+    '<!-- readability-score:end -->\n\n';
+
+const ADOC_HEADER =
+    '// readability-score:start\n' +
+    '// Readability score: 70.00\n' +
+    '// 8th & 9th grade - Plain English.\n' +
+    '// File length: 3, Sentence count: 1, Word count: 2\n' +
+    '// readability-score:end\n\n';
+
+test('stripExistingHeader preserves a sample header inside a markdown code fence (#8)', () => {
+    const body =
+        '# Usage\n\nThe tool writes a header like this:\n\n' +
+        '```markdown\n' + MD_HEADER + '# Your doc\n```\n\n' +
+        'Then your content follows.\n';
+    assert.equal(stripExistingHeader(body, 'markdown'), body);
+});
+
+test('stripExistingHeader preserves a sample header inside a ~~~ fence (#8)', () => {
+    const body = 'Intro.\n\n~~~\n' + MD_HEADER + '~~~\n\nOutro.\n';
+    assert.equal(stripExistingHeader(body, 'markdown'), body);
+});
+
+test('stripExistingHeader strips the real header but keeps a fenced sample (#8)', () => {
+    const body =
+        '# Usage\n\n' +
+        '```\n' + MD_HEADER + '```\n\n' +
+        'More prose.\n';
+    assert.equal(stripExistingHeader(MD_HEADER + body, 'markdown'), body);
+});
+
+test('stripExistingHeader ignores sentinels in indented code and inline prose (#8)', () => {
+    const body =
+        'Example:\n\n' +
+        '    <!-- readability-score:start -->\n' +
+        '    <!-- readability-score:end -->\n\n' +
+        'Look for `<!-- readability-score:start -->` and `<!-- readability-score:end -->`.\n';
+    assert.equal(stripExistingHeader(body, 'markdown'), body);
+});
+
+test('stripExistingHeader preserves sample headers in asciidoc listing and fenced blocks (#8)', () => {
+    const body =
+        '= Usage\n\n' +
+        '[source,asciidoc]\n----\n' + ADOC_HEADER + '= Your doc\n----\n\n' +
+        '```\n' + ADOC_HEADER + '```\n\n' +
+        'More prose.\n';
+    assert.equal(stripExistingHeader(body, 'asciidoc'), body);
+    assert.equal(stripExistingHeader(ADOC_HEADER + body, 'asciidoc'), body);
+});
+
+test('stripExistingHeader removes a start-only markdown header (#9)', () => {
+    const body = '# Hello\n\nSome content.\n';
+    const partial =
+        '<!-- readability-score:start -->\n' +
+        '<!-- Readability score: 70.00 -->\n\n';
+    assert.equal(stripExistingHeader(partial + body, 'markdown'), body);
+    assert.equal(stripExistingHeader('<!-- readability-score:start -->\n' + body, 'markdown'), body);
+});
+
+test('stripExistingHeader removes a start-only asciidoc header (#9)', () => {
+    const body = '= Hello\n\nSome content.\n';
+    const partial =
+        '// readability-score:start\n' +
+        '// Readability score: 70.00\n' +
+        '// 8th & 9th grade - Plain English.\n\n';
+    assert.equal(stripExistingHeader(partial + body, 'asciidoc'), body);
+});
+
+test('stripExistingHeader removes an end-only header (#9)', () => {
+    const mdBody = '# Hello\n\nSome content.\n';
+    const mdPartial =
+        '<!-- 8th & 9th grade - Plain English. -->\n' +
+        '<!-- readability-score:end -->\n\n';
+    assert.equal(stripExistingHeader(mdPartial + mdBody, 'markdown'), mdBody);
+
+    const adocBody = '= Hello\n\nSome content.\n';
+    const adocPartial = '// File length: 3, Sentence count: 1\n// readability-score:end\n\n';
+    assert.equal(stripExistingHeader(adocPartial + adocBody, 'asciidoc'), adocBody);
+});
+
+test('stripExistingHeader cleans up a header already stacked on a partial one (#9)', () => {
+    const body = '# Hello\n\nSome content.\n';
+    const stacked = MD_HEADER + '<!-- readability-score:start -->\n<!-- Readability score: 12.00 -->\n\n' + body;
+    assert.equal(stripExistingHeader(stacked, 'markdown'), body);
+});
+
+test('stripExistingHeader keeps user comments and body after a partial header (#9)', () => {
+    const body = '<!-- markdownlint-disable MD041 -->\nSome content.\n';
+    assert.equal(stripExistingHeader('<!-- readability-score:start -->\n' + body, 'markdown'), body);
+    assert.equal(
+        stripExistingHeader('# Title\n\n<!-- readability-score:start -->\n\nBody.\n', 'markdown'),
+        '# Title\n\n<!-- readability-score:start -->\n\nBody.\n',
+        'a lone sentinel below body content is not treated as a header'
+    );
+});
+
+test('stripExistingHeader does not cut body text between a start and a distant end (#9)', () => {
+    const content =
+        '<!-- readability-score:start -->\n\n' +
+        'Real prose that must survive.\n\n' +
+        '<!-- readability-score:end -->\n';
+    assert.equal(
+        stripExistingHeader(content, 'markdown'),
+        'Real prose that must survive.\n\n<!-- readability-score:end -->\n'
+    );
+});
+
+test('stripExistingHeader matches whitespace variants of the sentinels (#9)', () => {
+    const body = '# Hello\n\nSome content.\n';
+    const md =
+        '<!--readability-score:start-->\n' +
+        '<!--   Readability score: 70.00   -->\n' +
+        '  <!--   readability-score:end   -->  \n\n';
+    assert.equal(stripExistingHeader(md + body, 'markdown'), body);
+    assert.equal(stripExistingHeader('<!--   readability-score:start  -->\n' + body, 'markdown'), body);
+
+    const adocBody = '= Hello\n\nSome content.\n';
+    const adoc = '//readability-score:start\n//   Readability score: 70.00\n//   readability-score:end   \n\n';
+    assert.equal(stripExistingHeader(adoc + adocBody, 'asciidoc'), adocBody);
+    assert.equal(stripExistingHeader('//  readability-score:start \n' + adocBody, 'asciidoc'), adocBody);
+});
+
 test('stripLegacyHeader removes pre-0.9 headers', () => {
     const legacy = '// Readability score: 65.42\n// Plain English.\n// Word count: 10\n\nBody text here.';
     const cleaned = stripLegacyHeader(legacy);
