@@ -247,6 +247,33 @@ test('stripExistingHeader matches whitespace variants of the sentinels (#9)', ()
     assert.equal(stripExistingHeader('//  readability-score:start \n' + adocBody, 'asciidoc'), adocBody);
 });
 
+test('stripExistingHeader removes a BOM-prefixed complete header and keeps the BOM (#9)', () => {
+    const mdBody = '# Title\n\nSome prose here.\n';
+    assert.equal(stripExistingHeader('\uFEFF' + MD_HEADER + '\n' + mdBody, 'markdown'), '\uFEFF' + mdBody);
+    const adocBody = '= Title\n\nSome prose here.\n';
+    assert.equal(stripExistingHeader('\uFEFF' + ADOC_HEADER + '\n' + adocBody, 'asciidoc'), '\uFEFF' + adocBody);
+});
+
+test('stripExistingHeader removes BOM-prefixed partial headers and keeps the BOM (#9)', () => {
+    const mdBody = '# Title\n\nSome prose here.\n';
+    const mdStartOnly = '\uFEFF<!-- readability-score:start -->\n<!-- Readability score: 12.00 -->\n\n';
+    assert.equal(stripExistingHeader(mdStartOnly + mdBody, 'markdown'), '\uFEFF' + mdBody);
+    const mdEndOnly = '\uFEFF<!-- Readability score: 12.00 -->\n<!-- readability-score:end -->\n\n';
+    assert.equal(stripExistingHeader(mdEndOnly + mdBody, 'markdown'), '\uFEFF' + mdBody);
+
+    const adocBody = '= Title\n\nSome prose here.\n';
+    const adocStartOnly = '\uFEFF// readability-score:start\n// Readability score: 12.00\n\n';
+    assert.equal(stripExistingHeader(adocStartOnly + adocBody, 'asciidoc'), '\uFEFF' + adocBody);
+    assert.equal(stripExistingHeader('\uFEFF// readability-score:end\n\n' + adocBody, 'asciidoc'), '\uFEFF' + adocBody);
+});
+
+test('stripExistingHeader leaves a BOM-prefixed file without a header alone, fenced samples included (#8)', () => {
+    const plain = '\uFEFF# Title\n\nSome prose here.\n';
+    assert.equal(stripExistingHeader(plain, 'markdown'), plain);
+    const fenced = '\uFEFF```markdown\n' + MD_HEADER + '```\n\nSome prose here.\n';
+    assert.equal(stripExistingHeader(fenced, 'markdown'), fenced);
+});
+
 test('stripLegacyHeader removes pre-0.9 headers', () => {
     const legacy = '// Readability score: 65.42\n// Plain English.\n// Word count: 10\n\nBody text here.';
     const cleaned = stripLegacyHeader(legacy);

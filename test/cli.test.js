@@ -145,6 +145,37 @@ test('partial headers are replaced in place on re-run, never stacked (#9)', () =
     }
 });
 
+test('BOM-prefixed headers are replaced on re-run and the BOM stays first (#9)', () => {
+    const dir = mkTempDir();
+    try {
+        const files = {
+            'complete.md': '\uFEFF<!-- readability-score:start -->\n<!-- Readability score: 12.00 -->\n<!-- readability-score:end -->\n\n# Title\n\nSome prose here.\n',
+            'start-only.md': '\uFEFF<!-- readability-score:start -->\n<!-- Readability score: 12.00 -->\n\n# Title\n\nSome prose here.\n',
+            'end-only.md': '\uFEFF<!-- Readability score: 12.00 -->\n<!-- readability-score:end -->\n\n# Title\n\nSome prose here.\n',
+            'no-header.md': '\uFEFF# Title\n\nSome prose here.\n',
+            'complete.adoc': '\uFEFF// readability-score:start\n// Readability score: 12.00\n// readability-score:end\n\n= Title\n\nSome prose here.\n',
+            'start-only.adoc': '\uFEFF// readability-score:start\n// Readability score: 12.00\n\n= Title\n\nSome prose here.\n',
+        };
+        for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+
+        assert.equal(run([dir]).status, 0);
+        const afterFirst = Object.keys(files).map(name => fs.readFileSync(path.join(dir, name), 'utf-8'));
+        assert.equal(run([dir]).status, 0);
+
+        Object.keys(files).forEach((name, i) => {
+            const updated = fs.readFileSync(path.join(dir, name), 'utf-8');
+            assert.equal(updated, afterFirst[i], `${name} should be stable across runs`);
+            assert.match(updated, /^\uFEFF(<!--|\/\/) readability-score:start/, `${name} should start with BOM then header`);
+            assert.deepEqual(countSentinels(updated.slice(1)), { start: 1, end: 1 }, `${name} should have one header`);
+            assert.ok(!updated.includes('12.00'), `${name} should not keep the stale header`);
+            assert.equal(updated.split('\uFEFF').length - 1, 1, `${name} should have exactly one BOM`);
+            assert.ok(updated.endsWith('Title\n\nSome prose here.\n'), `${name} body should be preserved`);
+        });
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test('a sample header inside a code fence survives repeated runs (#8)', () => {
     const dir = mkTempDir();
     try {

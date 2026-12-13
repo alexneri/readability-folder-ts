@@ -63,6 +63,7 @@ const EXCLUDED_DIRS = new Set([
 const CONCURRENCY = 8;
 const HEADER_START = 'readability-score:start';
 const HEADER_END = 'readability-score:end';
+const BOM = '\uFEFF';
 function detectFormat(filePath) {
     var _a;
     const ext = path.extname(filePath).toLowerCase();
@@ -194,6 +195,9 @@ function stripLeadingPartialHeader(content, format) {
     return hasSentinel ? content.slice(cut).replace(/^\n+/, '') : content;
 }
 function stripExistingHeader(content, format) {
+    // A UTF-8 BOM would hide a header on the first line; it stays at the front.
+    if (content.startsWith(BOM))
+        return BOM + stripExistingHeader(content.slice(BOM.length), format);
     const lines = content.split('\n');
     const fenced = fencedLines(lines, format);
     const texts = lines.map((l, i) => fenced[i] ? null : commentText(l, format));
@@ -326,7 +330,8 @@ async function processFile(filePath, dryRun) {
     if (!format)
         throw new Error(`Unsupported file: ${filePath}`);
     const raw = await fs.readFile(filePath, 'utf-8');
-    const withoutLegacy = stripLegacyHeader(raw);
+    const bom = raw.startsWith(BOM) ? BOM : '';
+    const withoutLegacy = stripLegacyHeader(raw.slice(bom.length));
     const content = stripExistingHeader(withoutLegacy, format);
     const { cleaned, hasCodeBlock } = clean(content, format);
     const tokens = tokenize(cleaned);
@@ -346,7 +351,7 @@ async function processFile(filePath, dryRun) {
         acronymCount: countAcronyms(cleaned),
     };
     if (!dryRun) {
-        await fs.writeFile(filePath, formatHeader(stats, format) + content);
+        await fs.writeFile(filePath, bom + formatHeader(stats, format) + content);
     }
     return stats;
 }
