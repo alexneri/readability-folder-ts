@@ -16,40 +16,15 @@ var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (
 }) : function(o, v) {
     o["default"] = v;
 });
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
+var __importStar = (this && this.__importStar) || function (mod) {
+    if (mod && mod.__esModule) return mod;
+    var result = {};
+    if (mod != null) for (var k in mod) if (k !== "default" && Object.prototype.hasOwnProperty.call(mod, k)) __createBinding(result, mod, k);
+    __setModuleDefault(result, mod);
+    return result;
+};
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.RELEASE_NOTES = exports.HOMEPAGE = exports.VERSION = void 0;
-exports.detectFormat = detectFormat;
-exports.countSyllables = countSyllables;
-exports.tokenize = tokenize;
-exports.fleschKincaid = fleschKincaid;
-exports.getRating = getRating;
-exports.stripExistingHeader = stripExistingHeader;
-exports.stripLegacyHeader = stripLegacyHeader;
-exports.stripMarkdown = stripMarkdown;
-exports.stripAsciidoc = stripAsciidoc;
-exports.countAcronyms = countAcronyms;
-exports.formatHeader = formatHeader;
-exports.parseArgs = parseArgs;
-exports.printHelp = printHelp;
-exports.printVersion = printVersion;
-exports.printWhatsNew = printWhatsNew;
+exports.printWhatsNew = exports.printVersion = exports.printHelp = exports.parseArgs = exports.formatHeader = exports.countAcronyms = exports.stripAsciidoc = exports.stripMarkdown = exports.stripLegacyHeader = exports.stripExistingHeader = exports.getRating = exports.fleschKincaid = exports.tokenize = exports.countSyllables = exports.detectFormat = exports.RELEASE_NOTES = exports.HOMEPAGE = exports.VERSION = void 0;
 const fs = __importStar(require("fs/promises"));
 const path = __importStar(require("path"));
 const perf_hooks_1 = require("perf_hooks");
@@ -88,11 +63,13 @@ const EXCLUDED_DIRS = new Set([
 const CONCURRENCY = 8;
 const HEADER_START = 'readability-score:start';
 const HEADER_END = 'readability-score:end';
+const BOM = '\uFEFF';
 function detectFormat(filePath) {
     var _a;
     const ext = path.extname(filePath).toLowerCase();
     return (_a = SUPPORTED_EXTENSIONS.get(ext)) !== null && _a !== void 0 ? _a : null;
 }
+exports.detectFormat = detectFormat;
 function countSyllables(word) {
     const w = word.toLowerCase().replace(/[^a-z]/g, '');
     if (w.length === 0)
@@ -112,12 +89,14 @@ function countSyllables(word) {
         count--;
     return Math.max(1, count);
 }
+exports.countSyllables = countSyllables;
 function tokenize(text) {
     const sentences = text.split(/[.!?]+/).filter(s => s.trim().length > 0).length;
     const words = text.split(/\s+/).filter(Boolean);
     const syllableCounts = words.map(countSyllables);
     return { sentences, words, syllableCounts };
 }
+exports.tokenize = tokenize;
 function fleschKincaid(tokens) {
     const { words, syllableCounts } = tokens;
     if (words.length === 0)
@@ -129,38 +108,111 @@ function fleschKincaid(tokens) {
         - 84.6 * (totalSyllables / words.length);
     return Math.max(0, Math.min(100, score));
 }
+exports.fleschKincaid = fleschKincaid;
+const RATINGS = [
+    [90, '5th-6th grade level - Very easy to read.'],
+    [80, '7th grade level - Fairly easy to read.'],
+    [70, '8th & 9th grade - Plain English.'],
+    [60, '10th-12th grade - Fairly difficult to read.'],
+    [50, 'College - Difficult to read.'],
+    [30, 'College grad - Very difficult to read.'],
+];
+const LOWEST_RATING = 'Professional - Extremely difficult to read.';
+const HEADER_RATINGS = new Set([...RATINGS.map(([, r]) => r), LOWEST_RATING]);
 function getRating(score) {
-    if (score >= 90)
-        return '5th-6th grade level - Very easy to read.';
-    if (score >= 80)
-        return '7th grade level - Fairly easy to read.';
-    if (score >= 70)
-        return '8th & 9th grade - Plain English.';
-    if (score >= 60)
-        return '10th-12th grade - Fairly difficult to read.';
-    if (score >= 50)
-        return 'College - Difficult to read.';
-    if (score >= 30)
-        return 'College grad - Very difficult to read.';
-    return 'Professional - Extremely difficult to read.';
+    for (const [min, rating] of RATINGS) {
+        if (score >= min)
+            return rating;
+    }
+    return LOWEST_RATING;
+}
+exports.getRating = getRating;
+const COMMENT_LINE = {
+    markdown: /^ {0,3}<!--\s*(.*?)\s*-->\s*$/,
+    asciidoc: /^ {0,3}\/\/(?!\/)\s*(.*?)\s*$/,
+};
+function commentText(line, format) {
+    const m = COMMENT_LINE[format].exec(line);
+    return m ? m[1] : null;
+}
+function isHeaderText(text) {
+    return text === HEADER_START
+        || text === HEADER_END
+        || /^Readability score: -?\d/.test(text)
+        || /^File length: \d/.test(text)
+        || HEADER_RATINGS.has(text);
+}
+function fencedLines(lines, format) {
+    const fenced = [];
+    let closes = null;
+    for (const line of lines) {
+        if (closes) {
+            fenced.push(true);
+            if (closes(line))
+                closes = null;
+            continue;
+        }
+        if (format === 'markdown') {
+            const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+            if (open) {
+                const [char, len] = [open[1][0], open[1].length];
+                closes = l => {
+                    const m = /^ {0,3}(`{3,}|~{3,})\s*$/.exec(l);
+                    return m !== null && m[1][0] === char && m[1].length >= len;
+                };
+            }
+        }
+        else if (/^```/.test(line)) {
+            closes = l => /^```\s*$/.test(l);
+        }
+        else {
+            const open = /^(-{4,}|\.{4,}|\/{4,}|\+{4,})\s*$/.exec(line);
+            if (open)
+                closes = l => l.trimEnd() === open[1];
+        }
+        fenced.push(closes !== null);
+    }
+    return fenced;
+}
+// A header with a missing start or end sentinel is only removed when it sits
+// at the top of the file and every line in it is one formatHeader writes.
+function stripLeadingPartialHeader(content, format) {
+    let offset = 0;
+    let cut = 0;
+    let hasSentinel = false;
+    for (const line of content.split('\n')) {
+        const next = offset + line.length + 1;
+        if (line.trim() !== '') {
+            const text = commentText(line, format);
+            if (text === null || !isHeaderText(text))
+                break;
+            if (text === HEADER_START || text === HEADER_END)
+                hasSentinel = true;
+            cut = next;
+        }
+        offset = next;
+    }
+    return hasSentinel ? content.slice(cut).replace(/^\n+/, '') : content;
 }
 function stripExistingHeader(content, format) {
-    const startPattern = format === 'markdown'
-        ? /<!--\s*readability-score:start\s*-->/
-        : /\/\/\s*readability-score:start/;
-    const endPattern = format === 'markdown'
-        ? /<!--\s*readability-score:end\s*-->\n?/
-        : /\/\/\s*readability-score:end\n?/;
-    const startMatch = startPattern.exec(content);
-    if (!startMatch)
-        return content;
-    const afterStart = content.slice(startMatch.index);
-    const endMatch = endPattern.exec(afterStart);
-    if (!endMatch)
-        return content;
-    const cutEnd = startMatch.index + endMatch.index + endMatch[0].length;
-    return (content.slice(0, startMatch.index) + content.slice(cutEnd)).replace(/^\n+/, '');
+    // A UTF-8 BOM would hide a header on the first line; it stays at the front.
+    if (content.startsWith(BOM))
+        return BOM + stripExistingHeader(content.slice(BOM.length), format);
+    const lines = content.split('\n');
+    const fenced = fencedLines(lines, format);
+    const texts = lines.map((l, i) => fenced[i] ? null : commentText(l, format));
+    const offsets = [0];
+    for (const l of lines)
+        offsets.push(offsets[offsets.length - 1] + l.length + 1);
+    let result = content;
+    const start = texts.indexOf(HEADER_START);
+    const end = start === -1 ? -1 : texts.indexOf(HEADER_END, start + 1);
+    if (end !== -1 && texts.slice(start + 1, end).every(t => t !== null)) {
+        result = (content.slice(0, offsets[start]) + content.slice(offsets[end + 1])).replace(/^\n+/, '');
+    }
+    return stripLeadingPartialHeader(result, format);
 }
+exports.stripExistingHeader = stripExistingHeader;
 function stripLegacyHeader(content) {
     if (!/^\/\/ Readability score: \d/.test(content))
         return content;
@@ -172,6 +224,7 @@ function stripLegacyHeader(content) {
         i++;
     return lines.slice(i).join('\n');
 }
+exports.stripLegacyHeader = stripLegacyHeader;
 function stripMarkdown(content) {
     let text = content;
     let hasCodeBlock = false;
@@ -198,6 +251,7 @@ function stripMarkdown(content) {
     text = text.replace(/~~(.+?)~~/g, '$1');
     return { cleaned: text.trim(), hasCodeBlock };
 }
+exports.stripMarkdown = stripMarkdown;
 function stripAsciidoc(content) {
     let text = content;
     let hasCodeBlock = false;
@@ -217,6 +271,7 @@ function stripAsciidoc(content) {
     text = text.replace(/_([^_\n]+)_/g, '$1');
     return { cleaned: text.trim(), hasCodeBlock };
 }
+exports.stripAsciidoc = stripAsciidoc;
 function clean(content, format) {
     return format === 'markdown' ? stripMarkdown(content) : stripAsciidoc(content);
 }
@@ -224,6 +279,7 @@ function countAcronyms(text) {
     const matches = text.match(/\b[A-Z]{2,}\b/g);
     return matches ? matches.length : 0;
 }
+exports.countAcronyms = countAcronyms;
 function formatHeader(stats, format) {
     const lines = [
         HEADER_START,
@@ -240,6 +296,7 @@ function formatHeader(stats, format) {
         : lines.map(l => `// ${l}`);
     return wrapped.join('\n') + '\n\n';
 }
+exports.formatHeader = formatHeader;
 async function scanDirectory(dirPath, seen = new Set()) {
     const real = await fs.realpath(dirPath).catch(() => dirPath);
     if (seen.has(real))
@@ -273,7 +330,8 @@ async function processFile(filePath, dryRun) {
     if (!format)
         throw new Error(`Unsupported file: ${filePath}`);
     const raw = await fs.readFile(filePath, 'utf-8');
-    const withoutLegacy = stripLegacyHeader(raw);
+    const bom = raw.startsWith(BOM) ? BOM : '';
+    const withoutLegacy = stripLegacyHeader(raw.slice(bom.length));
     const content = stripExistingHeader(withoutLegacy, format);
     const { cleaned, hasCodeBlock } = clean(content, format);
     const tokens = tokenize(cleaned);
@@ -293,7 +351,7 @@ async function processFile(filePath, dryRun) {
         acronymCount: countAcronyms(cleaned),
     };
     if (!dryRun) {
-        await fs.writeFile(filePath, formatHeader(stats, format) + content);
+        await fs.writeFile(filePath, bom + formatHeader(stats, format) + content);
     }
     return stats;
 }
@@ -330,6 +388,7 @@ function parseArgs(argv) {
     const folderPath = positional[0] || process.cwd();
     return { folderPath, dryRun, help, version, whatsNew };
 }
+exports.parseArgs = parseArgs;
 function printHelp() {
     console.log('Usage: readability-ts [path] [options]\n\n' +
         'Computes Flesch-Kincaid readability scores for AsciiDoc and Markdown files.\n\n' +
@@ -347,12 +406,15 @@ function printHelp() {
         '  readability-ts ./docs         Scan a specific folder\n' +
         '  readability-ts ./docs -n      Preview scores without writing anything');
 }
+exports.printHelp = printHelp;
 function printVersion() {
     console.log(`readability-ts v${exports.VERSION}`);
 }
+exports.printVersion = printVersion;
 function printWhatsNew() {
     console.log(exports.RELEASE_NOTES);
 }
+exports.printWhatsNew = printWhatsNew;
 async function main() {
     const start = perf_hooks_1.performance.now();
     const { folderPath, dryRun, help, version, whatsNew } = parseArgs(process.argv);
